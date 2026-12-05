@@ -42,7 +42,7 @@ Stellar has two token mechanisms:
 |------|-------------|
 | Native (XLM) | Stellar's native currency, no trustline needed |
 | Credit | Issued by an account, requires trustline |
-| Liquidity Pool Shares | Nontransferable positions in classic liquidity pools, held in pool-share trustlines |
+| Liquidity-Pool Shares | Nontransferable positions in classic liquidity pools, held in pool-share trustlines |
 
 ### Asset Identifiers
 
@@ -239,7 +239,7 @@ const changeTrustTx = new StellarSdk.TransactionBuilder(userAccount, {
   .build();
 ```
 
-### Liquidity Pool Shares
+### Liquidity-Pool Shares
 
 Classic Stellar liquidity pools hold two assets in a constant-product AMM.
 Depositing both assets creates pool shares, which represent a proportional
@@ -339,7 +339,7 @@ is in a deletable state. Before submitting:
 2. **Clear the balance.** The trustline balance must be exactly `0` — send
    remaining credit assets back to the issuer (burns them) or to another
    account. Pool shares must instead be withdrawn (see
-   [Liquidity Pool Shares](#liquidity-pool-shares)).
+   [Liquidity-Pool Shares](#liquidity-pool-shares)).
 3. **Clear offers / buying liabilities.** Open DEX offers that buy the asset
    create buying liabilities; cancel them before removal (`manageSellOffer`
    with `amount: "0"`, `manageBuyOffer` with `buyAmount: "0"`).
