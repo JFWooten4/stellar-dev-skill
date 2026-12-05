@@ -42,7 +42,7 @@ Stellar has two token mechanisms:
 |------|-------------|
 | Native (XLM) | Stellar's native currency, no trustline needed |
 | Credit | Issued by an account, requires trustline |
-| Liquidity Pool Shares | Represent LP positions |
+| Liquidity Pool Shares | Nontransferable positions in classic liquidity pools, held in pool-share trustlines |
 
 ### Asset Identifiers
 
@@ -239,24 +239,114 @@ const changeTrustTx = new StellarSdk.TransactionBuilder(userAccount, {
   .build();
 ```
 
+### Liquidity Pool Shares
+
+Classic Stellar liquidity pools hold two assets in a constant-product AMM.
+Depositing both assets creates pool shares, which represent a proportional
+claim on the pool's reserves. Withdrawing burns shares and returns the
+underlying assets. These shares are not issued credit assets: they have no
+asset code or issuer and cannot be paid, traded in offers, or used as path
+payment assets. This is distinct from transferable LP tokens issued by
+smart contracts.
+
+The XDR types distinguish the different asset representations:
+
+| XDR type | Represents |
+|----------|------------|
+| `Asset` | Native XLM or a credit asset (code and issuer); no pool shares |
+| `TrustLineAsset` | A credit asset or a pool share identified by its 32-byte pool ID |
+| `ChangeTrustAsset` | A credit asset or the pool parameters (two ordered assets and fee) used to create, update, or remove a pool-share trustline |
+
+See [CAP-0038](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0038.md)
+for the classic liquidity pool protocol.
+
+#### Create a pool-share trustline
+
+Use the two distinct constituent assets in canonical order, with the
+protocol's constant-product fee of 30 basis points. The account needs
+trustlines for both constituent assets (except XLM), each at least
+authorized to maintain liabilities. Depositing requires full authorization
+for the constituent trustlines. A pool-share trustline requires two base
+reserves, which may be sponsored.
+
+```typescript
+const [assetA, assetB] = [xlm, usdc].sort(StellarSdk.Asset.compare);
+const poolAsset = new StellarSdk.LiquidityPoolAsset(
+  assetA,
+  assetB,
+  StellarSdk.LiquidityPoolFeeV18
+);
+const poolId = StellarSdk.getLiquidityPoolId(
+  "constant_product",
+  poolAsset.getLiquidityPoolParameters()
+).toString("hex");
+
+// Creates the pool itself if this is its first pool-share trustline.
+const createPoolTrustline = StellarSdk.Operation.changeTrust({
+  asset: poolAsset,
+});
+```
+
+Horizon account balances identify pool-share trustlines with
+`asset_type: "liquidity_pool_shares"` and `liquidity_pool_id` rather than
+`asset_code` and `asset_issuer`. Query the pool with
+`server.liquidityPools().liquidityPoolId(poolId).call()` to inspect its
+reserves and total shares.
+
+#### Deposit and withdraw
+
+Build, sign, and submit these operations using the same transaction
+workflow as other classic operations. The deposit price bounds are in
+units of asset A per asset B; compute the bounds and maximum amounts from
+the current pool state and the user's acceptable slippage. For a new,
+empty pool, the deposit establishes the initial ratio.
+
+```typescript
+const deposit = StellarSdk.Operation.liquidityPoolDeposit({
+  liquidityPoolId: poolId,
+  maxAmountA,
+  maxAmountB,
+  minPrice,
+  maxPrice,
+});
+
+const withdraw = StellarSdk.Operation.liquidityPoolWithdraw({
+  liquidityPoolId: poolId,
+  amount: sharesToWithdraw,
+  minAmountA,
+  minAmountB,
+});
+```
+
+For a withdrawal, derive the expected amounts from the share of total
+pool shares being redeemed, rounding down to whole stroops, and choose
+minimum acceptable amounts for both assets. Ensure the underlying
+trustlines have room for the returned balances. To exit completely,
+withdraw the full share balance, then remove the pool-share trustline
+using `changeTrust({ asset: poolAsset, limit: "0" })`; only then can the
+underlying trustlines be removed if they are otherwise deletable. The
+pool itself is deleted when its last pool-share trustline is removed.
+
 ### Remove Trustline
 
 `ChangeTrust` with `limit: "0"` deletes a trustline, but only if the trustline
 is in a deletable state. Before submitting:
 
-1. **Identify the asset by code AND issuer.** A wallet-display entry or a
-   claimable balance is not a trustline — only an actual classic asset
-   trustline (or liquidity pool share) on the account can be removed with
-   `ChangeTrust`. Claimable balances are removed by claiming or clawing them
-   back, not by `ChangeTrust`.
+1. **Identify the trustline.** For a credit asset, match both code and
+   issuer; for pool shares, match the pool ID. A wallet-display entry or a
+   claimable balance is not a trustline. Claimable balances are removed by
+   claiming or clawing them back, not by `ChangeTrust`.
 2. **Clear the balance.** The trustline balance must be exactly `0` — send
-   remaining funds back to the issuer (burns them) or to another account.
+   remaining credit assets back to the issuer (burns them) or to another
+   account. Pool shares must instead be withdrawn (see
+   [Liquidity Pool Shares](#liquidity-pool-shares)).
 3. **Clear offers / buying liabilities.** Open DEX offers that buy the asset
    create buying liabilities; cancel them before removal (`manageSellOffer`
    with `amount: "0"`, `manageBuyOffer` with `buyAmount: "0"`).
 4. **Exit liquidity pool positions.** An asset trustline referenced by a
    liquidity pool (`liquidity_pool_use_count > 0`, per CAP-0038) cannot be
-   deleted — withdraw from the pool and remove the pool-share trustline first.
+   deleted — withdraw any remaining shares and remove every referencing
+   pool-share trustline first.
 
 ```typescript
 // 1. Check the trustline is deletable
@@ -305,7 +395,7 @@ try {
   }
   if (codes.includes("op_cannot_delete")) {
     // CHANGE_TRUST_CANNOT_DELETE: trustline is used by a liquidity pool
-    throw new Error("Withdraw from liquidity pools referencing this asset first");
+    throw new Error("Withdraw shares and remove pool-share trustlines referencing this asset first");
   }
   throw e;
 }
